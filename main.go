@@ -35,6 +35,11 @@ func randomSleep(minMs, maxMs int) {
 
 // getTranscript fetches transcript from YouTube URL using yt-dlp
 func getTranscript(url string) (string, error) {
+	// Validate URL is a YouTube URL
+	if !isYouTubeURL(url) {
+		return "", fmt.Errorf("invalid URL: not a YouTube video URL")
+	}
+	
 	// Random sleep before each fetch
 	randomSleep(1500, 3000) // 1.5–3 seconds
 
@@ -171,8 +176,17 @@ func min(a, b int) int {
 	return b
 }
 
+// isYouTubeURL validates if the URL is a valid YouTube URL
+func isYouTubeURL(url string) bool {
+	return strings.Contains(url, "youtube.com/watch") || strings.Contains(url, "youtu.be/")
+}
+
 // getVideoInfo extracts metadata from YouTube URL
 func getVideoInfo(url string) (*VideoInfo, error) {
+	// Validate URL is a YouTube URL
+	if !isYouTubeURL(url) {
+		return nil, fmt.Errorf("invalid URL: not a YouTube video URL")
+	}
 	// Fetch the video page
 	resp, err := soup.Get(url)
 	if err != nil {
