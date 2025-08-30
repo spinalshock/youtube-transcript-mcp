@@ -4,9 +4,24 @@ import (
 	"testing"
 	
 	"github.com/mark3labs/mcp-go/mcp"
+	
+	"youtube-transcript-mcp/internal/handlers"
+	"youtube-transcript-mcp/internal/logger"
+	"youtube-transcript-mcp/internal/metadata"
+	"youtube-transcript-mcp/internal/transcript"
 )
 
+// min returns the minimum of two integers (helper function for tests)
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func TestExtractVideoMetadata(t *testing.T) {
+	// Initialize logger for tests
+	logger.Initialize()
 	tests := []struct {
 		name        string
 		url         string
@@ -31,7 +46,7 @@ func TestExtractVideoMetadata(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			info, err := getVideoInfo(tt.url)
+			info, err := metadata.ExtractVideoInfo(tt.url)
 			
 			if tt.expectError {
 				if err == nil {
@@ -64,6 +79,8 @@ func TestExtractVideoMetadata(t *testing.T) {
 }
 
 func TestTranscriptExtraction(t *testing.T) {
+	// Initialize logger for tests
+	logger.Initialize()
 	tests := []struct {
 		name        string
 		url         string
@@ -92,7 +109,7 @@ func TestTranscriptExtraction(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			transcript, err := getTranscript(tt.url)
+			transcript, err := transcript.ExtractTranscript(tt.url)
 			
 			if tt.expectError {
 				if err == nil {
@@ -136,12 +153,14 @@ func TestMinFunction(t *testing.T) {
 
 // Integration test for MCP tool handlers
 func TestMCPToolHandlers(t *testing.T) {
+	// Initialize logger for tests
+	logger.Initialize()
 	t.Run("get_video_info handler", func(t *testing.T) {
 		args := map[string]interface{}{
 			"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
 		}
 
-		result, err := handleGetVideoInfo(args)
+		result, err := handlers.HandleGetVideoInfo(args)
 		if err != nil {
 			t.Errorf("Unexpected error: %v", err)
 		}
@@ -179,7 +198,7 @@ func TestMCPToolHandlers(t *testing.T) {
 			"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
 		}
 
-		result, err := handleGetTranscript(args)
+		result, err := handlers.HandleGetTranscript(args)
 		if err != nil {
 			t.Errorf("Unexpected error: %v", err)
 		}
@@ -200,7 +219,7 @@ func TestMCPToolHandlers(t *testing.T) {
 	t.Run("missing URL parameter", func(t *testing.T) {
 		args := map[string]interface{}{}
 
-		result, err := handleGetVideoInfo(args)
+		result, err := handlers.HandleGetVideoInfo(args)
 		if err != nil {
 			t.Errorf("Unexpected error: %v", err)
 		}
@@ -226,9 +245,11 @@ func TestMCPToolHandlers(t *testing.T) {
 
 // Benchmark for video info extraction
 func BenchmarkGetVideoInfo(b *testing.B) {
+	// Initialize logger for benchmarks
+	logger.Initialize()
 	url := "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 	for i := 0; i < b.N; i++ {
-		_, err := getVideoInfo(url)
+		_, err := metadata.ExtractVideoInfo(url)
 		if err != nil {
 			b.Errorf("Error in benchmark: %v", err)
 		}

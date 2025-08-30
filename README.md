@@ -47,6 +47,12 @@ go build -o youtube-transcript-mcp
 
 This server implements the Model Context Protocol (MCP) and can be used with any MCP-compatible client.
 
+#### Claude Code
+
+```bash
+claude mcp add youtube-transcript --scope user /path/to/youtube-transcript-mcp
+```
+
 #### Claude Desktop Configuration
 
 Add to your Claude Desktop configuration (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
@@ -64,20 +70,25 @@ Add to your Claude Desktop configuration (`~/Library/Application Support/Claude/
 ### Available Tools
 
 #### `get_transcript`
+
 Fetches the transcript from a YouTube video URL.
 
 **Parameters:**
+
 - `url` (string, required): YouTube video URL (e.g., `https://youtube.com/watch?v=dQw4w9WgXcQ`)
 
 **Returns:** String containing the full transcript text
 
 #### `get_video_info`
+
 Retrieves metadata about a YouTube video.
 
 **Parameters:**
+
 - `url` (string, required): YouTube video URL
 
 **Returns:** JSON object with:
+
 - `title`: Video title
 - `channel`: Channel name
 - `duration`: Video duration (formatted)
@@ -161,6 +172,7 @@ The server implements automatic rate limiting with random delays between request
 ## Error Handling
 
 The server handles various error conditions:
+
 - Invalid YouTube URLs
 - Videos without available transcripts
 - Network connectivity issues
@@ -197,7 +209,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ### Common Issues
 
 1. **"yt-dlp not found"**: Ensure yt-dlp is installed and in your PATH
-2. **Rate limiting errors**: The server includes built-in delays, but you may need to wait if you hit limits
+2. **Rate limiting errors**: The server includes built-in delays, but you may need to use a proxy if you get IP banned
 3. **No transcript available**: Some videos don't have transcripts - the server will return an appropriate error
 4. **Permission errors**: Ensure the binary has execute permissions (`chmod +x youtube-transcript-mcp`)
 
