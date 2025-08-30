@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
+	"math/rand"
+	"time"
 	"log"
-	"net/http"
+	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 
@@ -22,140 +24,144 @@ type VideoInfo struct {
 	URL      string `json:"url"`
 }
 
-// getTranscript fetches transcript from YouTube URL using direct scraping
-func getTranscript(url string) (string, error) {
-	// Fetch the video page
-	resp, err := soup.Get(url)
-	if err != nil {
-		return "", fmt.Errorf("failed to fetch video page: %v", err)
+func randomSleep(minMs, maxMs int) {
+	if minMs >= maxMs {
+		maxMs = minMs + 1
 	}
+	duration := minMs + rand.Intn(maxMs-minMs)
+	log.Printf("Sleeping for %d ms to avoid rate limits...", duration)
+	time.Sleep(time.Duration(duration) * time.Millisecond)
+}
 
-	// Find script tags containing captionTracks
-	doc := soup.HTMLParse(resp)
-	scripts := doc.FindAll("script")
+// getTranscript fetches transcript from YouTube URL using yt-dlp
+func getTranscript(url string) (string, error) {
+	// Random sleep before each fetch
+	randomSleep(1500, 3000) // 1.5–3 seconds
 
-	for _, script := range scripts {
-		scriptContent := script.Text()
-		if strings.Contains(scriptContent, "captionTracks") {
-			// Extract caption tracks using regex - make it more flexible
-			regex := regexp.MustCompile(`"captionTracks":\s*(\[.*?\])`)
-			match := regex.FindStringSubmatch(scriptContent)
-			if len(match) > 1 {
-				// Parse JSON to get caption tracks
-				var captionTracks []struct {
-					BaseURL string `json:"baseUrl"`
-					Name    struct {
-						SimpleText string `json:"simpleText"`
-					} `json:"name"`
-					LanguageCode string `json:"languageCode"`
-				}
-				if err := json.Unmarshal([]byte(match[1]), &captionTracks); err != nil {
-					// Try to debug the JSON issue
-					log.Printf("JSON parsing error: %v", err)
-					log.Printf("JSON content (first 200 chars): %s", match[1][:min(200, len(match[1]))])
-					continue
-				}
+	log.Printf("Fetching transcript using yt-dlp for URL: %s", url)
+	
+	// Create a temporary directory for yt-dlp output
+	tmpDir, err := os.MkdirTemp("", "yt-transcript-*")
+	if err != nil {
+		return "", fmt.Errorf("failed to create temp directory: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	
+	// Try to get subtitles with yt-dlp
+	// Prioritize English, but accept first available language to avoid rate limits
+	cmd := exec.Command("yt-dlp", 
+		// "--cookies", "./cookies.txt",
+		"--write-subs",         // Try manual subtitles first
+		"--write-auto-subs",    // Fallback to auto-generated
+		"--sub-lang", "en",     // Start with English only to avoid rate limits
+		"--sub-format", "vtt",  // VTT format is easier to parse
+		"--skip-download",      // Don't download video
+		"--output", tmpDir+"/%(title)s.%(ext)s",
+		url)
+	
+	// Capture stderr to see error details
+	cmd.Stdin = nil
+	
+	log.Printf("Running yt-dlp command: %s", cmd.String())
+	
+	// Capture both stdout and stderr for debugging
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		log.Printf("yt-dlp command failed for English: %v", err)
+		log.Printf("yt-dlp output: %s", string(output))
+		
+		// Try with any available language as fallback
+		log.Printf("Retrying with any available language...")
 
-				if len(captionTracks) > 0 {
-					log.Printf("Found %d caption tracks", len(captionTracks))
-					for i, track := range captionTracks {
-						log.Printf("Track %d: Language=%s, BaseURL=%s", i, track.LanguageCode, track.BaseURL[:min(100, len(track.BaseURL))])
-					}
+		// Random sleep before each fetch
+		randomSleep(2500, 4000) // 2.5–4 seconds
 
-					// Try to find a manual caption track (not auto-generated)
-					selectedTrack := 0
-					for i, track := range captionTracks {
-						if !strings.Contains(track.BaseURL, "caps=asr") {
-							selectedTrack = i
-							log.Printf("Using manual caption track %d instead of auto-generated", i)
-							break
-						}
-					}
-
-					// Get the base URL and decode any URL encoding
-					transcriptURL := captionTracks[selectedTrack].BaseURL
-					log.Printf("Using transcript URL: %s", transcriptURL[:min(150, len(transcriptURL))])
-
-					// The URL might be URL-encoded, we need to decode HTML entities
-					transcriptURL = strings.ReplaceAll(transcriptURL, "\\u0026", "&")
-					transcriptURL = strings.ReplaceAll(transcriptURL, "\\", "")
-					
-					// Try to get English translation if available, otherwise use original
-					if !strings.Contains(transcriptURL, "&tlang=") && captionTracks[selectedTrack].LanguageCode != "en" {
-						transcriptURL += "&tlang=en"
-					}
-					
-					// Fetch transcript using HTTP client with proper headers
-					log.Printf("Fetching from final URL: %s", transcriptURL)
-					
-					client := &http.Client{}
-					req, err := http.NewRequest("GET", transcriptURL, nil)
-					if err != nil {
-						return "", fmt.Errorf("failed to create request: %v", err)
-					}
-					
-					// Add headers to mimic a real browser
-					req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-					req.Header.Set("Accept", "*/*")
-					req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-					req.Header.Set("Referer", url)
-					
-					resp, err := client.Do(req)
-					if err != nil {
-						log.Printf("Error fetching transcript: %v", err)
-						return "", fmt.Errorf("failed to fetch transcript: %v", err)
-					}
-					defer resp.Body.Close()
-					
-					log.Printf("HTTP Status: %d %s", resp.StatusCode, resp.Status)
-					if resp.StatusCode != http.StatusOK {
-						log.Printf("HTTP error: %d %s", resp.StatusCode, resp.Status)
-						return "", fmt.Errorf("HTTP error: %d %s", resp.StatusCode, resp.Status)
-					}
-					
-					body, err := io.ReadAll(resp.Body)
-					if err != nil {
-						return "", fmt.Errorf("failed to read response: %v", err)
-					}
-					
-					transcriptResp := string(body)
-					log.Printf("Transcript response length: %d", len(transcriptResp))
-					log.Printf("Raw transcript response: %s", transcriptResp)
-
-					// If response is empty, return early with better error message
-					if len(transcriptResp) == 0 {
-						return "", fmt.Errorf("received empty transcript response - video may not have captions")
-					}
-
-					// Parse XML and extract text content
-					transcriptDoc := soup.HTMLParse(transcriptResp)
-					texts := transcriptDoc.FindAll("text")
-					
-					log.Printf("Found %d text elements", len(texts))
-					
-					var transcript strings.Builder
-					for _, text := range texts {
-						content := text.Text()
-						// Clean up the text
-						content = strings.ReplaceAll(content, "\n", " ")
-						content = strings.TrimSpace(content)
-						if content != "" {
-							transcript.WriteString(content + " ")
-						}
-					}
-
-					result := strings.TrimSpace(transcript.String())
-					if result == "" {
-						return "", fmt.Errorf("transcript content is empty (found %d text elements)", len(texts))
-					}
-					log.Printf("Transcript extracted successfully, length: %d", len(result))
-					return result, nil
-				}
-			}
+		cmd = exec.Command("yt-dlp", 
+			"--write-auto-subs",    // Only auto-generated to be safe
+			"--sub-lang", "hi",       // grab whatever is available
+			"--sub-format", "vtt",
+			"--skip-download",
+			"--output", tmpDir+"/%(title)s.%(ext)s",
+			url)
+		
+		output, err = cmd.CombinedOutput()
+		if err != nil {
+			log.Printf("yt-dlp fallback command also failed: %v", err)
+			log.Printf("yt-dlp fallback output: %s", string(output))
+			return "", fmt.Errorf("yt-dlp failed to extract subtitles: %v", err)
+		}
+		log.Printf("Fallback succeeded, proceeding with any available subtitle")
+	}
+	
+	// Find the VTT file that was created
+	files, err := os.ReadDir(tmpDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to read temp directory: %v", err)
+	}
+	
+	var vttFile string
+	for _, file := range files {
+		if strings.HasSuffix(file.Name(), ".vtt") {
+			vttFile = tmpDir + "/" + file.Name()
+			log.Printf("Found VTT file: %s", file.Name())
+			break
 		}
 	}
+	
+	if vttFile == "" {
+		return "", fmt.Errorf("no subtitle file found - video may not have captions available")
+	}
+	
+	// Read and parse the VTT file
+	vttContent, err := os.ReadFile(vttFile)
+	if err != nil {
+		return "", fmt.Errorf("failed to read VTT file: %v", err)
+	}
+	
+	// Parse VTT content to extract just the text
+	transcript := parseVTTContent(string(vttContent))
+	
+	if len(transcript) == 0 {
+		return "", fmt.Errorf("extracted transcript is empty")
+	}
+	
+	log.Printf("Successfully extracted transcript with yt-dlp: %d characters", len(transcript))
+	return transcript, nil
+}
 
-	return "", fmt.Errorf("no caption tracks found for URL: %s", url)
+// parseVTTContent extracts text content from VTT subtitle format
+func parseVTTContent(vttContent string) string {
+	lines := strings.Split(vttContent, "\n")
+	var transcript strings.Builder
+	
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		
+		// Skip empty lines, VTT header, and timestamp lines
+		if line == "" || 
+		   strings.HasPrefix(line, "WEBVTT") ||
+		   strings.Contains(line, "-->") ||
+		   strings.HasPrefix(line, "NOTE") {
+			continue
+		}
+		
+		// Skip lines that look like cue identifiers (just numbers)
+		if matched, _ := regexp.MatchString(`^\d+$`, line); matched {
+			continue
+		}
+		
+		// Clean up HTML tags and special characters
+		line = regexp.MustCompile(`<[^>]*>`).ReplaceAllString(line, "")
+		line = strings.ReplaceAll(line, "&lt;", "<")
+		line = strings.ReplaceAll(line, "&gt;", ">")
+		line = strings.ReplaceAll(line, "&amp;", "&")
+		
+		if len(line) > 0 {
+			transcript.WriteString(line + " ")
+		}
+	}
+	
+	return strings.TrimSpace(transcript.String())
 }
 
 func min(a, b int) int {
@@ -312,3 +318,4 @@ func handleGetVideoInfo(arguments map[string]interface{}) (*mcp.CallToolResult, 
 
 	return mcp.NewToolResultText(string(jsonData)), nil
 }
+

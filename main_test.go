@@ -77,6 +77,12 @@ func TestTranscriptExtraction(t *testing.T) {
 			description: "Should have English captions available",
 		},
 		{
+			name:        "Hindi test video",
+			url:         "https://www.youtube.com/watch?v=QCdUg1Dwo7M",
+			expectError: false,
+			description: "Should extract Hindi auto captions",
+		},
+		{
 			name:        "Invalid YouTube URL",
 			url:         "https://example.com",
 			expectError: true,
