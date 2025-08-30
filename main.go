@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -35,29 +37,101 @@ func getTranscript(url string) (string, error) {
 	for _, script := range scripts {
 		scriptContent := script.Text()
 		if strings.Contains(scriptContent, "captionTracks") {
-			// Extract caption tracks using regex
-			regex := regexp.MustCompile(`"captionTracks":(\[.*?\])`)
+			// Extract caption tracks using regex - make it more flexible
+			regex := regexp.MustCompile(`"captionTracks":\s*(\[.*?\])`)
 			match := regex.FindStringSubmatch(scriptContent)
 			if len(match) > 1 {
 				// Parse JSON to get caption tracks
 				var captionTracks []struct {
 					BaseURL string `json:"baseUrl"`
+					Name    struct {
+						SimpleText string `json:"simpleText"`
+					} `json:"name"`
+					LanguageCode string `json:"languageCode"`
 				}
 				if err := json.Unmarshal([]byte(match[1]), &captionTracks); err != nil {
+					// Try to debug the JSON issue
+					log.Printf("JSON parsing error: %v", err)
+					log.Printf("JSON content (first 200 chars): %s", match[1][:min(200, len(match[1]))])
 					continue
 				}
 
 				if len(captionTracks) > 0 {
-					// Fetch transcript from the first caption track
-					transcriptURL := captionTracks[0].BaseURL
-					transcriptResp, err := soup.Get(transcriptURL)
+					log.Printf("Found %d caption tracks", len(captionTracks))
+					for i, track := range captionTracks {
+						log.Printf("Track %d: Language=%s, BaseURL=%s", i, track.LanguageCode, track.BaseURL[:min(100, len(track.BaseURL))])
+					}
+
+					// Try to find a manual caption track (not auto-generated)
+					selectedTrack := 0
+					for i, track := range captionTracks {
+						if !strings.Contains(track.BaseURL, "caps=asr") {
+							selectedTrack = i
+							log.Printf("Using manual caption track %d instead of auto-generated", i)
+							break
+						}
+					}
+
+					// Get the base URL and decode any URL encoding
+					transcriptURL := captionTracks[selectedTrack].BaseURL
+					log.Printf("Using transcript URL: %s", transcriptURL[:min(150, len(transcriptURL))])
+
+					// The URL might be URL-encoded, we need to decode HTML entities
+					transcriptURL = strings.ReplaceAll(transcriptURL, "\\u0026", "&")
+					transcriptURL = strings.ReplaceAll(transcriptURL, "\\", "")
+					
+					// Try to get English translation if available, otherwise use original
+					if !strings.Contains(transcriptURL, "&tlang=") && captionTracks[selectedTrack].LanguageCode != "en" {
+						transcriptURL += "&tlang=en"
+					}
+					
+					// Fetch transcript using HTTP client with proper headers
+					log.Printf("Fetching from final URL: %s", transcriptURL)
+					
+					client := &http.Client{}
+					req, err := http.NewRequest("GET", transcriptURL, nil)
 					if err != nil {
+						return "", fmt.Errorf("failed to create request: %v", err)
+					}
+					
+					// Add headers to mimic a real browser
+					req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
+					req.Header.Set("Accept", "*/*")
+					req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+					req.Header.Set("Referer", url)
+					
+					resp, err := client.Do(req)
+					if err != nil {
+						log.Printf("Error fetching transcript: %v", err)
 						return "", fmt.Errorf("failed to fetch transcript: %v", err)
+					}
+					defer resp.Body.Close()
+					
+					log.Printf("HTTP Status: %d %s", resp.StatusCode, resp.Status)
+					if resp.StatusCode != http.StatusOK {
+						log.Printf("HTTP error: %d %s", resp.StatusCode, resp.Status)
+						return "", fmt.Errorf("HTTP error: %d %s", resp.StatusCode, resp.Status)
+					}
+					
+					body, err := io.ReadAll(resp.Body)
+					if err != nil {
+						return "", fmt.Errorf("failed to read response: %v", err)
+					}
+					
+					transcriptResp := string(body)
+					log.Printf("Transcript response length: %d", len(transcriptResp))
+					log.Printf("Raw transcript response: %s", transcriptResp)
+
+					// If response is empty, return early with better error message
+					if len(transcriptResp) == 0 {
+						return "", fmt.Errorf("received empty transcript response - video may not have captions")
 					}
 
 					// Parse XML and extract text content
 					transcriptDoc := soup.HTMLParse(transcriptResp)
 					texts := transcriptDoc.FindAll("text")
+					
+					log.Printf("Found %d text elements", len(texts))
 					
 					var transcript strings.Builder
 					for _, text := range texts {
@@ -72,15 +146,23 @@ func getTranscript(url string) (string, error) {
 
 					result := strings.TrimSpace(transcript.String())
 					if result == "" {
-						return "", fmt.Errorf("transcript content is empty")
+						return "", fmt.Errorf("transcript content is empty (found %d text elements)", len(texts))
 					}
+					log.Printf("Transcript extracted successfully, length: %d", len(result))
 					return result, nil
 				}
 			}
 		}
 	}
 
-	return "", fmt.Errorf("no transcript found for URL: %s", url)
+	return "", fmt.Errorf("no caption tracks found for URL: %s", url)
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // getVideoInfo extracts metadata from YouTube URL
