@@ -155,10 +155,18 @@ func ExtractTranscript(url string) (string, error) {
 	return transcript, nil
 }
 
-// parseVTTContent extracts text content from VTT subtitle format
+// parseVTTContent extracts text content from VTT subtitle format.
+// YouTube auto-generated VTT uses overlapping cue blocks where each block
+// repeats previous lines for the scrolling caption effect. We deduplicate
+// by tracking the last seen line and only appending genuinely new content.
 func parseVTTContent(vttContent string) string {
 	lines := strings.Split(vttContent, "\n")
 	var transcript strings.Builder
+
+	htmlTagRe := regexp.MustCompile(`<[^>]*>`)
+	numRe := regexp.MustCompile(`^\d+$`)
+
+	seen := make(map[string]bool)
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -172,17 +180,18 @@ func parseVTTContent(vttContent string) string {
 		}
 
 		// Skip lines that look like cue identifiers (just numbers)
-		if matched, _ := regexp.MatchString(`^\d+$`, line); matched {
+		if numRe.MatchString(line) {
 			continue
 		}
 
 		// Clean up HTML tags and special characters
-		line = regexp.MustCompile(`<[^>]*>`).ReplaceAllString(line, "")
+		line = htmlTagRe.ReplaceAllString(line, "")
 		line = strings.ReplaceAll(line, "&lt;", "<")
 		line = strings.ReplaceAll(line, "&gt;", ">")
 		line = strings.ReplaceAll(line, "&amp;", "&")
 
-		if len(line) > 0 {
+		if len(line) > 0 && !seen[line] {
+			seen[line] = true
 			transcript.WriteString(line + " ")
 		}
 	}
